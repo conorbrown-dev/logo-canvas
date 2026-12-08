@@ -1,0 +1,28 @@
+name = "logos"
+main = "worker/index.ts"
+compatibility_date = "2025-09-01"
+workers_dev = false
+
+# The built front end (npm run build). /api/* goes to the Worker; everything else is a static file,
+# and unknown paths fall back to index.html so the app's own routes work on reload.
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "logos"
+database_id = "38fb1a81-2a68-4124-afe2-ca625ff9bd30"
+
+[vars]
+AUTH_MODE = "access"
+TEAM_DOMAIN = "little-shadow-d02c.cloudflareaccess.com"
+# Audience tag of the Cloudflare Access app "Logo canvas".
+POLICY_AUD = "a8de593ff2e1d366857a864f7bcd5704f7dac7a2966048fb6d14e3b46f829c5a"
+# ALLOWED_EMAILS (family addresses, comma separated) is a secret: wrangler secret put ALLOWED_EMAILS
+
+[[routes]]
+pattern = "logos.orangecastle.net"
+custom_domain = true

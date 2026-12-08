@@ -1,0 +1,3 @@
+# Local development only: skips Cloudflare Access and trusts the X-Test-Email header.
+AUTH_MODE=off
+ALLOWED_EMAILS=you@example.com
