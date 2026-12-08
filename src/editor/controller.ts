@@ -22,8 +22,8 @@ FabricObject.customProperties = ["name", "locked", "curve", "iconCredit", "iconN
 // Calmer selection handles.
 FabricObject.ownDefaults.transparentCorners = false;
 FabricObject.ownDefaults.cornerColor = "#ffffff";
-FabricObject.ownDefaults.cornerStrokeColor = "#5b5bd6";
-FabricObject.ownDefaults.borderColor = "#5b5bd6";
+FabricObject.ownDefaults.cornerStrokeColor = "#ff9138";
+FabricObject.ownDefaults.borderColor = "#ff9138";
 FabricObject.ownDefaults.cornerStyle = "circle";
 FabricObject.ownDefaults.cornerSize = 11;
 FabricObject.ownDefaults.padding = 2;
@@ -31,7 +31,14 @@ FabricObject.ownDefaults.padding = 2;
 const SNAP_PX = 7;
 const HISTORY_MAX = 80;
 
-type Guide = { axis: "x" | "y"; at: number };
+type Guide = { axis: "x" | "y"; at: number; kind: "canvas" | "object"; label?: string };
+type Line = { at: number; kind: "canvas" | "object"; label?: string; centreOnly?: boolean };
+
+const SNAP_KEY = "logo-canvas:snap";
+
+// Rotation clicks to multiples of 15° when it comes within 3° of one.
+FabricObject.ownDefaults.snapAngle = 15;
+FabricObject.ownDefaults.snapThreshold = 3;
 
 export function isText(o: FabricObject | undefined | null): o is FabricText {
   return o instanceof FabricText;
@@ -69,6 +76,7 @@ export class EditorController {
   private quiet = 0;
   private commitTimer = 0;
   private guides: Guide[] = [];
+  snapOn = localStorage.getItem(SNAP_KEY) !== "off";
   private listeners = new Set<() => void>();
   private clipboard: FabricObject | null = null;
   onChange: () => void = () => {};
@@ -80,8 +88,8 @@ export class EditorController {
       width,
       height,
       preserveObjectStacking: true,
-      selectionColor: "rgba(91,91,214,0.08)",
-      selectionBorderColor: "#5b5bd6",
+      selectionColor: "rgba(255,145,56,0.1)",
+      selectionBorderColor: "#ff9138",
       selectionLineWidth: 1,
       stopContextMenu: true,
       fireRightClick: false,
@@ -92,13 +100,10 @@ export class EditorController {
     c.on("selection:updated", notify);
     c.on("selection:cleared", notify);
     c.on("object:modified", () => this.commit());
-    c.on("object:moving", (e) => this.snap(e.target));
-    c.on("mouse:up", () => {
-      if (this.guides.length) {
-        this.guides = [];
-        c.requestRenderAll();
-      }
-    });
+    c.on("object:moving", (e) => this.snapMove(e.target, e.e as MouseEvent));
+    c.on("object:scaling", (e) => this.snapScale(e.target, (e as any).transform, e.e as MouseEvent));
+    c.on("object:rotating", () => this.clearGuides());
+    c.on("mouse:up", () => this.clearGuides());
     c.on("after:render", ({ ctx }) => this.drawGuides(ctx));
     c.on("text:changed", (e: any) => {
       const t = e.target as FabricText;
@@ -530,40 +535,128 @@ export class EditorController {
   }
 
   // ---- snapping -----------------------------------------------------------
-  private snap(target: FabricObject | undefined) {
-    if (!target) return;
-    const tol = SNAP_PX / this.zoom;
-    const r = target.getBoundingRect();
-    const xs = [0, this.width / 2, this.width];
-    const ys = [0, this.height / 2, this.height];
-    const moving = new Set(this.canvas.getActiveObjects());
-    for (const o of this.canvas.getObjects()) {
-      if (o === target || moving.has(o) || !o.visible) continue;
-      const b = o.getBoundingRect();
-      xs.push(b.left, b.left + b.width / 2, b.left + b.width);
-      ys.push(b.top, b.top + b.height / 2, b.top + b.height);
-    }
-    const best = (edges: number[], lines: number[]) => {
-      let hit: { d: number; at: number } | null = null;
-      for (const e of edges)
-        for (const l of lines) {
-          const d = l - e;
-          if (Math.abs(d) <= tol && (!hit || Math.abs(d) < Math.abs(hit.d))) hit = { d, at: l };
-        }
-      return hit;
-    };
-    const hx = best([r.left, r.left + r.width / 2, r.left + r.width], xs);
-    const hy = best([r.top, r.top + r.height / 2, r.top + r.height], ys);
+  // While an element is dragged or resized, its edges and centre snap to the
+  // artboard's edges, centre lines and thirds, and to the edges and centres of
+  // the other elements. Every line it lines up with is drawn as a guide.
+  // Hold Alt to move freely; the Canvas tab turns snapping off for good.
+  setSnap(on: boolean) {
+    this.snapOn = on;
+    localStorage.setItem(SNAP_KEY, on ? "on" : "off");
+    this.emit();
+  }
+
+  private clearGuides() {
+    if (!this.guides.length) return;
     this.guides = [];
-    if (hx) {
-      target.set({ left: target.left + hx.d });
-      this.guides.push({ axis: "x", at: hx.at });
+    this.canvas.requestRenderAll();
+  }
+
+  private snapLines(target: FabricObject): { xs: Line[]; ys: Line[] } {
+    const { width: w, height: h } = this;
+    const xs: Line[] = [
+      { at: 0, kind: "canvas" },
+      { at: w / 2, kind: "canvas", label: "Centre" },
+      { at: w, kind: "canvas" },
+      { at: w / 3, kind: "canvas", centreOnly: true },
+      { at: (2 * w) / 3, kind: "canvas", centreOnly: true },
+    ];
+    const ys: Line[] = [
+      { at: 0, kind: "canvas" },
+      { at: h / 2, kind: "canvas", label: "Middle" },
+      { at: h, kind: "canvas" },
+      { at: h / 3, kind: "canvas", centreOnly: true },
+      { at: (2 * h) / 3, kind: "canvas", centreOnly: true },
+    ];
+    const moving = new Set<FabricObject>([target, ...this.canvas.getActiveObjects()]);
+    for (const o of this.canvas.getObjects()) {
+      if (moving.has(o) || !o.visible) continue;
+      const b = o.getBoundingRect();
+      xs.push({ at: b.left, kind: "object" }, { at: b.left + b.width / 2, kind: "object" }, { at: b.left + b.width, kind: "object" });
+      ys.push({ at: b.top, kind: "object" }, { at: b.top + b.height / 2, kind: "object" }, { at: b.top + b.height, kind: "object" });
     }
-    if (hy) {
-      target.set({ top: target.top + hy.d });
-      this.guides.push({ axis: "y", at: hy.at });
-    }
+    return { xs, ys };
+  }
+
+  // Nearest line to any of the given edges; edges[centreIdx] is the centre.
+  private nearest(edges: number[], lines: Line[], centreIdx: number) {
+    const tol = SNAP_PX / this.zoom;
+    let hit: { d: number; edge: number } | null = null;
+    edges.forEach((e, i) => {
+      for (const l of lines) {
+        if (l.centreOnly && i !== centreIdx) continue;
+        const d = l.at - e;
+        if (Math.abs(d) <= tol && (!hit || Math.abs(d) < Math.abs(hit.d) - 0.01 || (Math.abs(d - hit.d) < 0.01 && l.kind === "canvas"))) hit = { d, edge: i };
+      }
+    });
+    return hit as { d: number; edge: number } | null;
+  }
+
+  // After snapping, every line an edge now sits on becomes a guide.
+  private collectGuides(axis: "x" | "y", edges: number[], lines: Line[], centreIdx: number) {
+    const seen = new Set<number>();
+    edges.forEach((e, i) => {
+      for (const l of lines) {
+        if (l.centreOnly && i !== centreIdx) continue;
+        if (Math.abs(l.at - e) > 0.5) continue;
+        const key = Math.round(l.at * 2);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        this.guides.push({ axis, at: l.at, kind: l.kind, label: l.label });
+      }
+    });
+  }
+
+  private snapMove(target: FabricObject | undefined, ev?: MouseEvent) {
+    this.guides = [];
+    if (!target || !this.snapOn || ev?.altKey) return;
+    const { xs, ys } = this.snapLines(target);
+    let r = target.getBoundingRect();
+    const hx = this.nearest([r.left, r.left + r.width / 2, r.left + r.width], xs, 1);
+    const hy = this.nearest([r.top, r.top + r.height / 2, r.top + r.height], ys, 1);
+    if (hx) target.set({ left: target.left + hx.d });
+    if (hy) target.set({ top: target.top + hy.d });
     target.setCoords();
+    r = target.getBoundingRect();
+    this.collectGuides("x", [r.left, r.left + r.width / 2, r.left + r.width], xs, 1);
+    this.collectGuides("y", [r.top, r.top + r.height / 2, r.top + r.height], ys, 1);
+  }
+
+  // Resizing: the edges being dragged snap to the same lines, keeping the
+  // opposite corner or side where it is. Skipped for rotated elements.
+  private snapScale(target: FabricObject | undefined, transform: any, ev?: MouseEvent) {
+    this.guides = [];
+    if (!target || !transform || !this.snapOn || ev?.altKey) return;
+    if (Math.round(target.angle) % 360 !== 0) return;
+    const corner: string = transform.corner || "";
+    const movesX = corner.includes("l") ? "left" : corner.includes("r") ? "right" : null;
+    const movesY = corner.includes("t") ? "top" : corner.includes("b") ? "bottom" : null;
+    if (!movesX && !movesY) return;
+    const { xs, ys } = this.snapLines(target);
+    const r = target.getBoundingRect();
+    const edgeX = movesX === "left" ? r.left : r.left + r.width;
+    const edgeY = movesY === "top" ? r.top : r.top + r.height;
+    const hx = movesX ? this.nearest([edgeX], xs, -1) : null;
+    const hy = movesY ? this.nearest([edgeY], ys, -1) : null;
+    if (!hx && !hy) return;
+    // Factor that moves each dragged edge onto its line.
+    const fx = hx ? (r.width + (movesX === "left" ? -hx.d : hx.d)) / r.width : null;
+    const fy = hy ? (r.height + (movesY === "top" ? -hy.d : hy.d)) / r.height : null;
+    const anchor = target.translateToOriginPoint(target.getCenterPoint(), transform.originX, transform.originY);
+    const uniform = movesX && movesY && !target.lockScalingFlip && corner.length === 2;
+    if (uniform && !(ev?.shiftKey)) {
+      // Corner drag keeps the proportions: use whichever edge is closest.
+      const f = fx !== null && (fy === null || Math.abs(hx!.d) <= Math.abs(hy!.d)) ? fx : fy!;
+      if (!(f > 0)) return;
+      target.set({ scaleX: target.scaleX * f, scaleY: target.scaleY * f });
+    } else {
+      if (fx !== null && fx > 0) target.set({ scaleX: target.scaleX * fx });
+      if (fy !== null && fy > 0) target.set({ scaleY: target.scaleY * fy });
+    }
+    target.setPositionByOrigin(anchor, transform.originX, transform.originY);
+    target.setCoords();
+    const b = target.getBoundingRect();
+    if (movesX) this.collectGuides("x", [movesX === "left" ? b.left : b.left + b.width], xs, -1);
+    if (movesY) this.collectGuides("y", [movesY === "top" ? b.top : b.top + b.height], ys, -1);
   }
 
   private drawGuides(ctx: CanvasRenderingContext2D) {
@@ -572,19 +665,32 @@ export class EditorController {
     const retina = (this.canvas as any).getRetinaScaling?.() ?? 1;
     ctx.save();
     ctx.setTransform(retina, 0, 0, retina, 0, 0);
-    ctx.strokeStyle = "#e5484d";
     ctx.lineWidth = 1;
-    ctx.setLineDash([4, 3]);
+    ctx.font = "600 11px Inter, system-ui, sans-serif";
     for (const g of this.guides) {
+      const canvasLine = g.kind === "canvas";
+      ctx.strokeStyle = canvasLine ? "#ff9138" : "#ff3d9a";
+      ctx.setLineDash(canvasLine ? [] : [5, 4]);
+      const p = Math.round(g.at * z) + 0.5;
       ctx.beginPath();
       if (g.axis === "x") {
-        ctx.moveTo(g.at * z + 0.5, 0);
-        ctx.lineTo(g.at * z + 0.5, this.height * z);
+        ctx.moveTo(p, 0);
+        ctx.lineTo(p, this.height * z);
       } else {
-        ctx.moveTo(0, g.at * z + 0.5);
-        ctx.lineTo(this.width * z, g.at * z + 0.5);
+        ctx.moveTo(0, p);
+        ctx.lineTo(this.width * z, p);
       }
       ctx.stroke();
+      if (g.label) {
+        const tw = ctx.measureText(g.label).width + 10;
+        const [x, y] = g.axis === "x" ? [p - tw / 2, 6] : [6, p - 9];
+        ctx.fillStyle = ctx.strokeStyle;
+        ctx.beginPath();
+        ctx.roundRect?.(x, y, tw, 18, 4);
+        ctx.fill();
+        ctx.fillStyle = "#121212";
+        ctx.fillText(g.label, x + 5, y + 13);
+      }
     }
     ctx.restore();
   }

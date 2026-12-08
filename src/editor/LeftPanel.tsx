@@ -77,7 +77,7 @@ function ShapesTab({ ctl }: { ctl: EditorController }) {
   return (
     <div className="shape-grid">
       {SHAPES.map((s) => (
-        <button key={s.key} className="shape-btn" title={s.label} onClick={() => ctl.add(s.make("#5b5bd6"))}>
+        <button key={s.key} className="shape-btn" title={s.label} onClick={() => ctl.add(s.make("#ff9138"))}>
           <ShapeIcon k={s.key} />
           <span className="small">{s.label}</span>
         </button>
@@ -193,7 +193,7 @@ function IconsTab({ ctl, onError }: { ctl: EditorController; onError: (m: string
       <div className="icon-grid">
         {results.map((icon) => (
           <button key={icon} className="icon-btn" title={icon} onClick={() => insert(icon)}>
-            <img src={iconUrl(icon, "#1f2937")} alt={icon} loading="lazy" />
+            <img src={iconUrl(icon, "#e3e3e3")} alt={icon} loading="lazy" />
           </button>
         ))}
       </div>
@@ -253,6 +253,12 @@ function CanvasTab({ ctl }: { ctl: EditorController }) {
         Resize artboard
       </button>
       <p className="muted small">Everything stays centred when the artboard changes size.</p>
+      <h4>Snapping</h4>
+      <label className="check">
+        <input type="checkbox" checked={ctl.snapOn} onChange={(e) => ctl.setSnap(e.target.checked)} />
+        Snap to guides
+      </label>
+      <p className="muted small">Elements snap to the centre, edges and thirds of the artboard and line up with each other. Hold Alt while dragging to place freely.</p>
     </div>
   );
 }
